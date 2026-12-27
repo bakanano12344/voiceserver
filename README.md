@@ -1,126 +1,65 @@
-# 보이스피싱 탐지 서버 (하이브리드)
+# 보이스피싱 탐지 서버 | FastAPI
 
-통화 녹음 파일을 분석해 보이스피싱 여부를 판정하는 파이썬 서버.
+[VoicePhishingGuard Android 앱](https://github.com/bakanano12344/capstone)이 전송한 한국어 녹음을 텍스트로 변환하고, 어느 표현이 위험 점수에 영향을 줬는지 앱에 반환합니다. 국립목포대학교 컴퓨터공학과 캡스톤디자인 팀 프로젝트의 서버입니다.
 
-```
-[안드로이드 앱]                         [이 서버]
-기본 전화앱으로 녹음한 파일 선택
-   └ multipart 업로드 ──> POST /detect ──> CLOVA Speech 장문 STT (한국어)
-                                          └> KLUE RoBERTa 모델 (피싱 확률)
-                                          └> 키워드 룰 (안전계좌 등 가산점)
-                                          └> 최종 = min(1, 모델확률 + 키워드)
-   <── JSON {is_phishing, final_prob...} ──┘
-```
+## 녹음 한 건을 처리하는 과정
 
-라벨: **0 = 정상, 1 = 보이스피싱**
-
-## 왜 하이브리드인가
-KLUE RoBERTa 모델은 문맥은 잘 보지만 '안전계좌'·'원격제어' 같은
-결정적 단어를 놓칠 때가 있다. 키워드 룰로 이런 단어가 나오면 가산점을 줘서
-모델이 애매하게 판단해도 놓치지 않게 한다. (`keywords.py`)
-- 강한 키워드(안전계좌, 원격제어, 대포통장...) +0.30~0.35
-- 중간 키워드(검찰청, 금융감독원, 수사관...) +0.15~0.20
-- 약한 키워드(계좌, 이체...) 단독이면 무시, 2개 이상일 때만 소량 가산
-- 가산점 상한 0.6
-
-## STT는 왜 서버에서 CLOVA로?
-- 안드로이드 내장 SpeechRecognizer는 실시간 마이크 전용 → 녹음 "파일"을 못 읽음
-- Whisper는 한국어 환각이 심함
-- CLOVA Speech 장문은 한국어 특화 + 1분 이상 + 화자분리 지원
-- 파일을 서버로 한 번 보내 STT+탐지를 한 곳에서 처리 → 앱은 업로드/결과만
-
-## 폴더 구조
-```
-voicephishing_server/
-├── server.py          # 메인 서버
-├── keywords.py        # 키워드 룰
-├── requirements.txt
-├── README.md
-└── model/             # 업로드한 KLUE RoBERTa 모델 (zip 압축 푼 것)
-    ├── config.json
-    ├── model.safetensors
-    ├── tokenizer.json
-    └── tokenizer_config.json
+```mermaid
+flowchart TD
+  A[녹음 파일] -->|POST /detect| B[CLOVA Speech]
+  B --> C[한국어 텍스트]
+  T[POST /predict-text] --> C
+  C --> D[구두점과 공백 정리]
+  D --> E[KLUE RoBERTa]
+  C --> F[키워드와 조합 탐색]
+  E --> G[위험 점수 계산]
+  F --> G
+  G --> H[위험 단계와 근거 반환]
 ```
 
-## 실행
+[server.py](server.py)는 25어절 이하의 문장에 모델의 피싱 클래스 점수를 사용합니다. 긴 통화는 13어절씩 이동하면서 최대 25어절을 분석합니다. 한 구간의 높은 점수가 통화 전체를 결정하지 않도록, 모델 점수가 0.5 이상인 구간의 비율을 사용합니다.
+
+[keywords.py](keywords.py)는 원문의 위험 단어, 사칭·협박 표현과 조합에 최대 0.6점을 더합니다. 합계는 1로 제한합니다. 이 값은 통계적으로 보정된 확률이 아닌 **위험 점수**입니다.
+
+| 정상 | 주의 | 경고 | 위험 |
+|---|---|---|---|
+| 0.50 미만 | 0.50 이상 0.70 미만 | 0.70 이상 0.85 미만 | 0.85 이상 |
+
+## 로컬 실행
+
+저장소에는 토크나이저와 모델 설정이 있습니다. **학습 가중치 약 442MB는 별도로 준비**해 `model/model.safetensors`에 넣어야 합니다. 앱에 포함된 문자 분석용 TFLite 파일과는 다른 모델입니다.
+
+프로젝트 루트에서 Python 가상환경을 활성화한 후 실행합니다. 녹음 분석을 사용하려면 실행 전에 환경변수 `CLOVA_SECRET_KEY`와 `CLOVA_INVOKE_URL`을 설정합니다. 텍스트 분석만 사용할 때는 생략할 수 있습니다.
+
 ```bash
-pip install -r requirements.txt
-
-# CLOVA Speech 장문 키 (콘솔에서 발급한 값)
-export CLOVA_SECRET_KEY="여기에_secret_key"
-export CLOVA_INVOKE_URL="여기에_invoke_url"   # 예: https://clovaspeech-gw.ncloud.com/external/v1/xxxx/yyyy
-
-python server.py    # http://0.0.0.0:8000
+python -m pip install -r requirements.txt
+python -m uvicorn server:app --host 127.0.0.1 --port 8000
 ```
 
-상태 확인: 브라우저로 http://localhost:8000/ → clova_configured: true 면 키 인식됨.
+[로컬 API 문서](http://127.0.0.1:8000/docs)에서 요청을 시험할 수 있습니다.
 
-## API
+| 요청 | 입력 | 결과 |
+|---|---|---|
+| GET / | 없음 | 모델 이름과 CLOVA 설정 여부 |
+| POST /predict-text | JSON의 `text` | 텍스트 위험도 |
+| POST /detect | multipart의 `file` | 인식한 문장과 위험도 |
 
-### POST /detect  (메인)
-오디오 파일 업로드 → STT + 하이브리드 탐지
 ```bash
-curl -X POST http://localhost:8000/detect -F "file=@call.m4a"
+curl http://127.0.0.1:8000/predict-text -H "Content-Type: application/json" -d '{"text":"오늘 저녁 같이 먹자."}'
+curl http://127.0.0.1:8000/detect -F "file=@sample.m4a"
 ```
 
-### POST /predict-text
-이미 텍스트가 있을 때
-```bash
-curl -X POST http://localhost:8000/predict-text \
-  -H "Content-Type: application/json" \
-  -d '{"text":"검찰청 수사관입니다 안전계좌로 이체하세요"}'
-```
+## 로컬 모델 검증과 한계
 
-### 응답 형식 (공통)
-```json
-{
-  "is_phishing": true,
-  "final_prob": 1.0,
-  "model_prob": 1.0,
-  "keyword_bonus": 0.6,
-  "matched_keywords": ["안전계좌", "검찰청", "수사관"],
-  "text": "검찰청 수사관입니다 안전계좌로 이체하세요"
-}
-```
+CPU에서 [텍스트 요청 처리 함수](server.py)를 직접 호출한 결과입니다. 두 문장은 동작 확인용이며 전체 정확도를 평가한 데이터셋이 아닙니다.
 
-임계값(THRESHOLD)·키워드 가산점은 server.py / keywords.py 상단에서 조정.
+| 입력 | 모델 점수 | 키워드 가산점 | 최종 점수 | 판정 |
+|---|---:|---:|---:|---|
+| 오늘 저녁 같이 먹자. | 0.0290 | 0.00 | 0.0290 | 정상 |
+| 검찰청은 안전계좌로 송금을 요구하지 않습니다. | 0.9006 | 0.60 | 1.0000 | 위험 · 오탐 |
 
-## 안드로이드 연동 (capstone 앱)
-비어있던 VishingDetectionActivity.processAudioFile() 에 파일 업로드를 붙이면 된다.
-Retrofit 멀티파트 예시:
+두 번째 문장은 사기를 예방하는 안내입니다. 모델 자체가 높은 점수를 냈고 규칙도 부정 표현을 구분하지 못했습니다. 개선 시 예방 안내와 실제 송금 요구를 짝지어 검증할 필요가 있습니다.
 
-```kotlin
-interface DetectApi {
-    @Multipart
-    @POST("detect")
-    suspend fun detect(@Part file: MultipartBody.Part): DetectResponse
-}
+- 음성 인식 결과가 비면 현재 구현은 정상으로 반환합니다. 실제 서비스에서는 분석 실패를 별도 상태로 처리해야 합니다.
+- 녹음이 외부 음성 인식 서비스로 전송됩니다. 동의받은 테스트 자료만 사용하세요. 외부 공개 전에 요청 인증, 업로드 크기 제한, 오류 로그의 민감정보 처리가 필요합니다.
 
-data class DetectResponse(
-    val is_phishing: Boolean,
-    val final_prob: Float,
-    val model_prob: Float,
-    val keyword_bonus: Float,
-    val matched_keywords: List<String>,
-    val text: String
-)
-
-// 파일 업로드
-val bytes = contentResolver.openInputStream(uri)!!.readBytes()
-val body = bytes.toRequestBody("audio/*".toMediaTypeOrNull())
-val part = MultipartBody.Part.createFormData("file", "call.m4a", body)
-val result = api.detect(part)
-```
-
-- 에뮬레이터에서 로컬 서버: baseUrl = http://10.0.2.2:8000/
-- 실제 폰 + 같은 와이파이: http://<PC내부IP>:8000/
-- HTTP(평문) 통신 시 network_security_config 로 cleartext 허용 필요
-
-## 보안 주의
-- 업로드 zip 의 api_keys.properties 에 Gemini/Groq 키가 실제 값으로 노출됨 → 둘 다 재발급할 것
-- CLOVA 키도 코드에 하드코딩하지 말고 환경변수로 (이 서버는 그렇게 처리)
-
-## 한계
-- 모델 학습 데이터 한계로 "엄마 폰고장" 식 메신저피싱, 뉴스 속 피싱 언급 등은
-  오탐/미탐 가능. 키워드 룰이 일부 보완하지만 완벽하지 않음 → 데이터 보강 권장
