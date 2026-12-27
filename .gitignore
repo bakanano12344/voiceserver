@@ -1,0 +1,17 @@
+.venv/
+venv/
+.idea/
+__pycache__/
+*.py[cod]
+.env*
+*.safetensors
+*.pt
+*.pth
+*.bin
+*.zip
+*.wav
+*.m4a
+*.mp3
+*.log
+*.pem
+*.key
